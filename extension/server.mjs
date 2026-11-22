@@ -2,8 +2,9 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import { listSketches, readSketch, saveSketch, createSketch, newSketchName, createVariation, sketchFilePath, findSketchesFolder, chooseSketchesFolder, isAvailableSketchesFolder, createSketchesFolder, MAX_BYTES, SketchError } from "./sketches.mjs";
+import { listSketches, readSketch, saveSketch, createSketch, newSketchName, sketchTemplate, createVariation, sketchFilePath, findSketchesFolder, chooseSketchesFolder, isAvailableSketchesFolder, createSketchesFolder, MAX_BYTES, SketchError } from "./sketches.mjs";
 import { startRunner } from "./runner.mjs";
+import { startThreeRunner } from "./three-runner.mjs";
 import { createRuntime } from "./runtime.mjs";
 
 export const MAX_EDITOR_SNAPSHOT_BYTES = 128 * 1024;
@@ -12,14 +13,19 @@ const unavailable = message => ({ status: "unavailable", message });
 const assets = new Map([
   ["", ["index.html", "text/html; charset=utf-8"]],
   ["app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["engines.mjs", ["engines.mjs", "text/javascript; charset=utf-8"]],
   ["vendor/editor.js", ["vendor/editor.js", "text/javascript; charset=utf-8"]],
   ["style.css", ["style.css", "text/css; charset=utf-8"]],
 ]);
 // location: { base } is the session's working folder; { folder } is a chosen sketches folder that wins.
 export async function startServer(initial, { runtime = createRuntime({ cwd: initial.base }) } = {}) {
   let location = { ...initial };
-  const runner = await startRunner(runtime);
-  const previewOrigin = new URL(runner.url).origin;
+  const p5 = await startRunner(runtime);
+  let three;
+  try { three = await startThreeRunner(); }
+  catch (error) { await p5.close(); throw error; }
+  const previews = { previewUrl: p5.url, threePreviewUrl: three.url };
+  const previewOrigins = [p5, three].map(runner => new URL(runner.url).origin).join(" ");
   const token = randomBytes(32).toString("hex");
   let origin;
   const editorClients = new Map();
@@ -62,7 +68,7 @@ export async function startServer(initial, { runtime = createRuntime({ cwd: init
     if (!current && !hasChosenFolder() && location.base) {
       return {
         status: "ready", base: location.base, folder: path.join(location.base, "sketches"),
-        sketches: [], previewUrl: runner.url, pendingFolder: true,
+        sketches: [], ...previews, pendingFolder: true,
       };
     }
     if (!current) {
@@ -81,10 +87,10 @@ export async function startServer(initial, { runtime = createRuntime({ cwd: init
           : "No working folder is known for this session. Open an existing folder with your sketches.";
       }
       return {
-        status: "missing_folder", base: location.base ?? null, folder: null, sketches: [], previewUrl: null, canCreate, message,
+        status: "missing_folder", base: location.base ?? null, folder: null, sketches: [], previewUrl: null, threePreviewUrl: null, canCreate, message,
       };
     }
-    return { status: "ready", base: location.base ?? null, folder: current, sketches: await listSketches(current), previewUrl: runner.url };
+    return { status: "ready", base: location.base ?? null, folder: current, sketches: await listSketches(current), ...previews };
   };
   const readJson = async req => {
     if (req.headers.origin !== origin || req.headers["x-p5-token"] !== token ||
@@ -157,7 +163,7 @@ export async function startServer(initial, { runtime = createRuntime({ cwd: init
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     // The host applies app theme tokens through managed inline <style> elements; scripts stay same-origin only.
-    res.setHeader("Content-Security-Policy", `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src about: ${previewOrigin}; base-uri 'none'; form-action 'none'`);
+    res.setHeader("Content-Security-Policy", `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-src about: ${previewOrigins}; base-uri 'none'; form-action 'none'`);
     const json = (status, data) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
@@ -206,7 +212,9 @@ export async function startServer(initial, { runtime = createRuntime({ cwd: init
         json(200, await saveSketch(await required(), input.name, input.content, input.version));
       } else if (req.method === "POST" && route === "create-sketch") {
         const input = await readJson(req);
-        const name = newSketchName(input.name);
+        const engine = input.engine === undefined ? "p5" : input.engine;
+        const name = newSketchName(input.name, engine);
+        sketchTemplate(engine, input.sample);
         let current = await folder();
         if (!current && !hasChosenFolder() && location.base) {
           try { current = await createSketchesFolder(location.base); }
@@ -217,7 +225,7 @@ export async function startServer(initial, { runtime = createRuntime({ cwd: init
           }
         }
         if (!current) throw new SketchError(409, "Open a sketches folder first.");
-        json(201, await createSketch(current, name));
+        json(201, await createSketch(current, name, engine, input.sample));
       } else if (req.method === "POST" && route === "create-variation") {
         const input = await readJson(req);
         json(201, await createVariation(await required(), input.name, input.content));
@@ -247,11 +255,11 @@ export async function startServer(initial, { runtime = createRuntime({ cwd: init
       server.once("error", reject);
       server.listen(0, "127.0.0.1", resolve);
     });
-  } catch (error) { await runner.close(); throw error; }
+  } catch (error) { await Promise.all([p5.close(), three.close()]); throw error; }
   origin = `http://127.0.0.1:${server.address().port}`;
   return { url: `${origin}/${token}/`, state, currentSketch,
     configure: next => { location = { ...next }; },
     close: async () => {
-      await Promise.all([runner.close(), new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })]);
+      await Promise.all([p5.close(), three.close(), new Promise(resolve => { server.close(resolve); server.closeAllConnections(); })]);
     } };
 }

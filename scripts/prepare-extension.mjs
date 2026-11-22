@@ -20,7 +20,7 @@ for (const name of parents) {
     await mkdir(parent);
   }
 }
-const target = path.join(parent, "p5-canvas");
+const target = path.join(parent, "sketch-canvas");
 await assertOwnedInstallation(target);
 await mkdir(target, { recursive: true });
 await assertCleanPayload(target);

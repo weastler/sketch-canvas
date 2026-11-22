@@ -1,7 +1,8 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, readdir, realpath, open } from "node:fs/promises";
+import { lstat, mkdir, readdir, realpath, open, readFile } from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { engines, sketchEngine, threeSamples } from "./engines.mjs";
 
 export const MAX_BYTES = 1024 * 1024;
 const MAX_ENTRIES = 2000;
@@ -130,17 +131,28 @@ async function writeNewSketch(root, name, content) {
     return { name, content, version: version(content) };
   } finally { await handle.close(); }
 }
-export function newSketchName(input) {
-  const stem = typeof input === "string" ? input.trim().replace(/\.js$/i, "") : "";
-  const name = stem + ".js";
+export function newSketchName(input, engine = "p5") {
+  if (!Object.hasOwn(engines, engine)) throw new SketchError(400, "Choose p5.js or Three.js.");
+  const suffix = engines[engine].suffix;
+  const stem = typeof input === "string" ? input.trim().replace(engine === "three" ? /(?:\.three)?\.js$/i : /\.js$/i, "") : "";
+  const name = stem + suffix;
   if (!/^[A-Za-z0-9_-][A-Za-z0-9 _-]*$/.test(stem) || name.length > 128) {
-    throw new SketchError(400, "Use a sketch name of up to 128 characters with letters, numbers, spaces, hyphens or underscores, optionally ending in .js.");
+    throw new SketchError(400, `Use a sketch name of up to 128 characters with letters, numbers, spaces, hyphens or underscores, optionally ending in ${suffix}.`);
   }
   return name;
 }
-export async function createSketch(root, input) {
-  const name = newSketchName(input);
-  const created = await writeNewSketch(root, name, STARTER);
+export function sketchTemplate(engine, sample) {
+  if (engine === "three") {
+    const id = sample === undefined ? "prism" : sample;
+    if (typeof id === "string" && Object.hasOwn(threeSamples, id)) return id;
+  } else if (sample === undefined) return null;
+  throw new SketchError(400, "Choose a starter for the selected engine.");
+}
+export async function createSketch(root, input, engine = "p5", sample) {
+  const name = newSketchName(input, engine);
+  const id = sketchTemplate(engine, sample);
+  const content = id ? await readFile(new URL(`samples/${id}.js`, import.meta.url), "utf8") : STARTER;
+  const created = await writeNewSketch(root, name, content);
   if (!created) throw new SketchError(409, `A file named "${name}" already exists. Choose another name.`);
   return created;
 }
@@ -149,13 +161,14 @@ export async function createVariation(root, source, content) {
   if (typeof content !== "string" || Buffer.byteLength(content) > MAX_BYTES) {
     throw new SketchError(400, "Sketch must be text of at most 1 MiB.");
   }
-  const base = source.slice(0, -".js".length).replace(/-v\d+$/, "");
+  const { suffix } = engines[sketchEngine(source)];
+  const base = source.slice(0, -suffix.length).replace(/-v\d+$/, "");
   // A discoverable folder holds at most MAX_ENTRIES files, so a free number exists within this range.
   for (let n = 2; n <= MAX_ENTRIES + 2; n++) {
-    const created = await writeNewSketch(root, `${base}-v${n}.js`, content);
+    const created = await writeNewSketch(root, `${base}-v${n}${suffix}`, content);
     if (created) return created;
   }
-  throw new SketchError(409, `Too many variations of ${base}.js. Rename or remove some first.`);
+  throw new SketchError(409, `Too many variations of ${base}${suffix}. Rename or remove some first.`);
 }
 async function fileHandle(root, name, writable = false) {
   if (typeof name !== "string" || !name.endsWith(".js")) throw new SketchError(400, "Select a .js sketch.");

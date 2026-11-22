@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeRuntimePayload } from "../scripts/runtime-payload.mjs";
 
 const browserPath = [
   process.env.P5_TEST_BROWSER,
@@ -27,7 +28,7 @@ async function waitFor(check, description, timeout = 10000) {
 
 test("CodeMirror preserves caret alignment, saves, preview, conflicts, and drafts", {
   skip: browserPath ? false : "Set P5_TEST_BROWSER to a Chromium-based browser to run this test.",
-  timeout: 60000,
+  timeout: 90000,
 }, async t => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "p5-editor-test-")));
   const extension = path.join(root, "extension");
@@ -43,7 +44,7 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
   let socket;
 
   try {
-    await cp(new URL("../extension", import.meta.url), extension, { recursive: true });
+    await writeRuntimePayload(fileURLToPath(new URL("../", import.meta.url)), extension);
     await mkdir(folder, { recursive: true });
     await writeFile(sketch, original);
     await writeFile(second, "function setup() { createCanvas(40, 40); }\n");
@@ -61,6 +62,7 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
       "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
       "--disable-background-networking", "--disable-extensions", "--no-first-run", "--no-default-browser-check",
       "--disable-component-update", "--disable-sync", "--disable-dev-shm-usage", "--password-store=basic", "--use-mock-keychain",
+      "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
       "--window-size=1100,720", "about:blank",
     ], { stdio: ["ignore", "ignore", "pipe"] });
     let browserOutput = "";
@@ -115,14 +117,14 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
         await send("Input.dispatchKeyEvent", { type: "keyUp", key });
       }
     };
-    const previewMarker = async () => {
+    const evaluatePreview = async expression => {
       const { targetInfos } = await send("Target.getTargets");
       const frame = targetInfos.find(target => target.type === "iframe" && target.url.startsWith("http://127.0.0.1:"));
       if (!frame) return;
       try {
         const { sessionId } = await send("Target.attachToTarget", { targetId: frame.targetId, flatten: true });
         const result = await send("Runtime.evaluate", {
-          expression: '(() => { const canvas = document.querySelector("canvas"); return canvas && (canvas.dataset.marker || `${canvas.width}x${canvas.height}`); })()',
+          expression,
           returnByValue: true,
         }, sessionId);
         await send("Target.detachFromTarget", { sessionId });
@@ -132,6 +134,7 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
         throw error;
       }
     };
+    const previewMarker = () => evaluatePreview('(() => { const canvas = document.querySelector("canvas"); return canvas && (canvas.dataset.marker || `${canvas.width}x${canvas.height}`); })()');
     await send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 720, deviceScaleFactor: 1, mobile: false });
     const runtimeServer = async (failures, cached = false) => {
       let ready = cached;
@@ -152,6 +155,100 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
       return { server, attempts: () => attempts, registry: () => registry };
     };
     const panelHidden = () => evaluate('document.querySelector("#runtime-settings-panel").hidden');
+    await t.test("packaged Three.js and p5 switch, orbit, live edit, and preserve disk conflicts", async () => {
+      const mixed = path.join(base, "mixed");
+      const threeName = "prism.three.js";
+      const threeFile = path.join(mixed, threeName);
+      const starter = await readFile(path.join(extension, "samples/prism.js"), "utf8");
+      const observed = starter.replace("renderer.render(scene, camera);", `renderer.render(scene, camera);
+        renderer.domElement.dataset.position = camera.position.toArray().join(",");
+        renderer.domElement.dataset.marker = renderer.info.render.calls > 0 ? "prism" : "";`);
+      await mkdir(mixed);
+      await writeFile(threeFile, observed);
+      await writeFile(path.join(mixed, "z-legacy.js"), original);
+      let p5Requests = 0;
+      const mixedPanel = await startServer({ base, folder: mixed }, { runtime: {
+        ...runtime, status: async () => { p5Requests++; return runtime.status(); },
+      } });
+      const pick = name => evaluate(`(() => {
+        const picker = document.querySelector("#sketches");
+        picker.value = ${JSON.stringify(name)};
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      const errorText = () => evaluate('document.querySelector("#runtime-error")?.hidden ? "" : document.querySelector("#runtime-error").textContent');
+      const waitForMarker = async marker => {
+        try { await waitFor(async () => await previewMarker() === marker, marker); }
+        catch (error) { throw new Error(`${error.message}; preview error: ${await errorText()}`); }
+      };
+      try {
+        await send("Page.navigate", { url: mixedPanel.url });
+        await waitForMarker("prism");
+        assert.equal(p5Requests, 0, "a Three.js-only preview does not acquire p5");
+        assert.deepEqual(await evaluate('[...document.querySelector("#sketches").options].map(option => option.text)'),
+          ["prism.three.js (Three.js)", "z-legacy.js (p5.js)"]);
+        assert.equal(await evaluatePreview('typeof window.p5'), "undefined");
+        await evaluate('window.previousSketchFrame = document.querySelector("#preview")');
+        const position = () => evaluatePreview('document.querySelector("canvas")?.dataset.position');
+        const before = await position();
+        const { x, y } = await evaluate(`(() => {
+          const rect = document.querySelector("#preview").getBoundingClientRect();
+          return { x: rect.x + 120, y: rect.y + 120 };
+        })()`);
+        for (const [type, offset, button, buttons] of [
+          ["mousePressed", 0, "left", 1],
+          ["mouseMoved", 65, "none", 1],
+          ["mouseReleased", 65, "left", 0],
+        ]) await send("Input.dispatchMouseEvent", { type, x: x + offset, y: y + offset / 2, button, buttons, clickCount: 1 });
+        await waitFor(async () => { const next = await position(); return next && next !== before; }, "orbit camera movement");
+
+        await pick("z-legacy.js");
+        await waitForMarker("first");
+        assert.equal(await evaluate("window.previousSketchFrame.isConnected"), false);
+        assert.equal(p5Requests, 1);
+        await pick(threeName);
+        await waitForMarker("prism");
+        assert.equal((await mixedPanel.currentSketch()).path, threeFile);
+
+        const updated = observed.replace(' ? "prism"', ' ? "edited"');
+        await replaceText(updated);
+        await waitForMarker("edited");
+        await waitFor(async () => (await readFile(threeFile, "utf8")) === updated, "Three.js autosave");
+        await replaceText("const = ;");
+        await waitFor(async () => /SyntaxError/.test(await errorText()), "Three.js syntax error");
+        await replaceText('throw new Error("fixture runtime error");');
+        await waitFor(async () => /fixture runtime error/.test(await errorText()), "Three.js runtime error");
+        await replaceText(observed.replace("const renderer =",
+          "HTMLCanvasElement.prototype.getContext = () => null;\nconst renderer ="));
+        await waitFor(async () => /WebGL 2 is unavailable/.test(await errorText()), "WebGL 2 diagnostic");
+        await replaceText(updated);
+        await waitForMarker("edited");
+        await waitFor(() => evaluate('document.querySelector("#save-status").textContent === "Saved"'), "recovered save");
+
+        const draft = updated + "\n// Three.js editor draft\n";
+        const disk = updated + "\n// External disk edit\n";
+        await replaceText(draft);
+        await writeFile(threeFile, disk);
+        await waitFor(() => evaluate('!document.querySelector("#conflict").hidden'), "Three.js disk conflict");
+        assert.equal(await readFile(threeFile, "utf8"), disk);
+        assert.equal((await mixedPanel.currentSketch()).content, draft);
+        await evaluate('document.querySelector("#load-disk").click()');
+        await waitForMarker("edited");
+        await evaluate(`(() => {
+          document.querySelector("#new-sketch").click();
+          const engine = document.querySelector("#sketch-engine");
+          engine.value = "three";
+          engine.dispatchEvent(new Event("change", { bubbles: true }));
+          document.querySelector("#sketch-starter").value = "phosphor-tide";
+          document.querySelector("#sketch-name").value = "Tidal";
+          document.querySelector("#new-sketch-form").requestSubmit();
+        })()`);
+        await waitFor(() => evaluate('document.querySelector("#sketches").value === "Tidal.three.js"'), "created sampler selected");
+        assert.equal(await readFile(path.join(mixed, "Tidal.three.js"), "utf8"),
+          await readFile(path.join(extension, "samples/phosphor-tide.js"), "utf8"));
+        await waitFor(async () => Boolean(await evaluatePreview('document.querySelector("#stage canvas")?.width')), "sampler WebGL canvas");
+        assert.equal(await errorText(), "");
+      } finally { await mixedPanel.close(); }
+    });
     await t.test("first run downloads automatically without showing runtime settings", async () => {
       const runtimeCase = await runtimeServer(0);
       try {
@@ -176,7 +273,7 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
         await waitFor(() => evaluate('document.querySelector(".cm-content")?.textContent.includes("Caret alignment")'), "editor without runtime");
         await waitFor(async () => !await panelHidden(), "runtime failure settings");
         assert.match(await evaluate('document.querySelector("#runtime-help").textContent'),
-          /trouble downloading the p5\.js runtime from your npm registry.*proxy registry in place of the public npm registry/);
+          /trouble downloading the p5\.js runtime from your npm registry or the Microsoft npm proxy/);
         assert.match(await evaluate('document.querySelector("#runtime-settings-error").textContent'), /Could not download/);
         assert.equal((await runtimeCase.server.currentSketch()).content, original);
         await evaluate(`(() => {

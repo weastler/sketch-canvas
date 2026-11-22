@@ -10,7 +10,7 @@ import { runtimeFiles, writeRuntimePayload } from "../scripts/runtime-payload.mj
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const exec = promisify(execFile);
-const runtimePath = "com.github.copilot/extensions/p5-canvas";
+const runtimePath = "com.github.copilot/extensions/sketch-canvas";
 
 async function fixture(t) {
   const temp = await realpath(await mkdtemp(path.join(os.tmpdir(), "p5-plugin-test-")));
@@ -41,11 +41,12 @@ async function listFiles(directory, prefix = "") {
   return result.sort();
 }
 
-test("the repository marketplace points to the built plugin on dist", async () => {
+test("local Sketch Canvas does not replace the released p5 marketplace plugin", async () => {
   const marketplace = JSON.parse(await readFile(path.join(root, ".github/plugin/marketplace.json"), "utf8"));
   const manifest = JSON.parse(await readFile(path.join(root, "packaging/plugin.json"), "utf8"));
-  const entry = marketplace.plugins.find(plugin => plugin.name === manifest.name);
-  assert.ok(entry, "the marketplace must include the plugin");
+  assert.ok(!marketplace.plugins.some(plugin => plugin.name === manifest.name));
+  const entry = marketplace.plugins.find(plugin => plugin.name === "p5-canvas");
+  assert.ok(entry);
   assert.deepEqual(entry.source, {
     source: "github",
     repo: new URL(manifest.repository).pathname.slice(1),
@@ -60,6 +61,7 @@ test("plugin package contains the complete direct-install payload and safe previ
   const manifest = JSON.parse(await readFile(path.join(target, "plugin.json"), "utf8"));
   const packageInfo = JSON.parse(await readFile(path.join(temp, "package.json"), "utf8"));
   assert.equal(manifest.$schema, "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+  assert.equal(manifest.name, "sketch-canvas");
   assert.equal(manifest.version, packageInfo.version);
   assert.ok(manifest.keywords.includes("canvas"));
   assert.equal(manifest.extensions["com.github.copilot"].logo, "assets/preview.png");

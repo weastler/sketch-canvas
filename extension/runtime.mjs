@@ -8,6 +8,7 @@ import { gunzipSync } from "node:zlib";
 
 export const P5_VERSION = "1.11.11";
 export const P5_INTEGRITY = "sha512-k58mfexvavFb+KNRpi70PbkKE2gCNiWQkzS4kVOyC2F9SKGgYy1jSO+JXZ24ikXV9OvZIAxGusiSVWEijYrmNg==";
+const defaultRegistry = "https://packagefeedproxy.microsoft.io/npm/";
 const archiveName = `p5-${P5_VERSION}.tgz`;
 const exec = promisify(execFile);
 
@@ -17,6 +18,7 @@ export function registryUrl(value) {
   if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
     throw new Error("Use an HTTPS registry URL without credentials, query parameters or fragments. Configure authentication in npm.");
   }
+  if (url.hostname === "registry.npmjs.org") return defaultRegistry;
   return url.href.endsWith("/") ? url.href : `${url.href}/`;
 }
 
@@ -48,7 +50,7 @@ export function readRuntimeArchive(archive) {
   return { source: files.get("package/lib/p5.min.js"), license: files.get("package/license.txt") };
 }
 
-export const runtimeStorage = home => path.join(home, "extension-data", "p5-canvas", "runtime");
+export const runtimeStorage = home => path.join(home, "extension-data", "sketch-canvas", "runtime");
 
 async function exists(file) {
   try { await stat(file); return true; }
@@ -103,7 +105,7 @@ export function createRuntime({
 } = {}) {
   // Kept outside extensions/ so gist sharing never walks downloaded binaries, npm logs or settings.
   const storage = runtimeStorage(home);
-  const legacy = path.join(home, "extensions", "p5-canvas", "artifacts", "runtime");
+  const legacy = path.join(home, "extensions", "sketch-canvas", "artifacts", "runtime");
   const archivePath = path.join(storage, archiveName);
   const settingsPath = path.join(storage, "registry.json");
   let registry = null;

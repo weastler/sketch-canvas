@@ -1,13 +1,14 @@
 import { copyFile, lstat, mkdir, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertOwnedInstallation, runtimeFiles, writeRuntimePayload } from "./runtime-payload.mjs";
+import { assertOwnedInstallation, runtimeDirectories, runtimeFiles, writeRuntimePayload } from "./runtime-payload.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const target = path.join(root, "dist", "plugin");
-const runtimePath = "com.github.copilot/extensions/p5-canvas";
+const runtimePath = "com.github.copilot/extensions/sketch-canvas";
 const directories = new Set([
-  "assets", "com.github.copilot", "com.github.copilot/extensions", runtimePath, `${runtimePath}/vendor`,
+  "assets", "com.github.copilot", "com.github.copilot/extensions", runtimePath,
+  ...runtimeDirectories.map(dir => `${runtimePath}/${dir}`),
 ]);
 const files = new Set(["plugin.json", "LICENSE", "assets/preview.png",
   ...runtimeFiles.map(file => `${runtimePath}/${file}`)]);
@@ -16,7 +17,7 @@ const manifest = JSON.parse(await readFile(sourceManifest, "utf8"));
 const packageInfo = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
 
 if (manifest.$schema !== "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
-    || manifest.name !== "p5-canvas" || manifest.version !== packageInfo.version
+    || manifest.name !== "sketch-canvas" || manifest.version !== packageInfo.version
     || manifest.repository !== "https://github.com/weastler/p5-canvas"
     || manifest.extensions?.["com.github.copilot"]?.logo !== "assets/preview.png") {
   throw new Error("Plugin metadata is invalid or its version does not match package.json.");

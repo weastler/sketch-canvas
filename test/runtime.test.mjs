@@ -67,12 +67,12 @@ test("registry override persists, resets to npm config, and never falls back on 
   assert.equal(options.calls.at(-1).args[1], "https://configured.example/npm/p5/-/p5-1.11.11.tgz");
 });
 
-test("unconfigured npm uses its public default; invalid configuration does not fall back", async t => {
+test("public npm default is replaced by the approved proxy; invalid configuration does not fall back", async t => {
   const options = await fixture(t);
   const runtime = createRuntime({ ...options, runNpm: (args, opts) => args[0] === "config"
     ? Promise.resolve({ stdout: "https://registry.npmjs.org/\n" }) : options.runNpm(args, opts) });
   await runtime.acquire();
-  assert.equal(options.calls[0].args[1], "https://registry.npmjs.org/p5/-/p5-1.11.11.tgz");
+  assert.equal(options.calls[0].args[1], "https://packagefeedproxy.microsoft.io/npm/p5/-/p5-1.11.11.tgz");
   await rm((await runtime.status()).cache);
   const invalid = createRuntime({ ...options, runNpm: async args => {
     assert.equal(args[0], "config");
@@ -136,7 +136,7 @@ test("runtime API is capability/origin protected and failed acquisition preserve
 
 test("runtime copies verified legacy data out of the extension folder without removing it", async t => {
   const options = await fixture(t);
-  const legacy = path.join(options.home, "extensions/p5-canvas/artifacts/runtime");
+  const legacy = path.join(options.home, "extensions/sketch-canvas/artifacts/runtime");
   await mkdir(legacy, { recursive: true });
   await writeFile(path.join(legacy, "p5-1.11.11.tgz"), "verified fixture");
   await writeFile(path.join(legacy, "registry.json"), '{"registry":"https://proxy.example/npm/"}');
@@ -151,7 +151,7 @@ test("runtime copies verified legacy data out of the extension folder without re
 
 test("runtime ignores an unverified legacy archive", async t => {
   const options = await fixture(t);
-  const legacy = path.join(options.home, "extensions/p5-canvas/artifacts/runtime");
+  const legacy = path.join(options.home, "extensions/sketch-canvas/artifacts/runtime");
   await mkdir(legacy, { recursive: true });
   await writeFile(path.join(legacy, "p5-1.11.11.tgz"), "tampered");
   const runtime = createRuntime(options);
@@ -161,7 +161,7 @@ test("runtime ignores an unverified legacy archive", async t => {
 
 test("invalid legacy registry settings fail closed and can be repaired without changing the original", async t => {
   const options = await fixture(t);
-  const legacy = path.join(options.home, "extensions/p5-canvas/artifacts/runtime");
+  const legacy = path.join(options.home, "extensions/sketch-canvas/artifacts/runtime");
   await mkdir(legacy, { recursive: true });
   const settings = path.join(legacy, "registry.json");
   await writeFile(settings, "{");

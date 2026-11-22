@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { assertOwnedInstallation, shareRisks, writeRuntimePayload } from "./runtime-payload.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const target = path.join(process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot"), "extensions", "p5-canvas");
+const target = path.join(process.env.COPILOT_HOME || path.join(os.homedir(), ".copilot"), "extensions", "sketch-canvas");
 await assertOwnedInstallation(target);
 await writeRuntimePayload(root, target);
 console.log(`Installed personal extension: ${target}\nReload extensions in Copilot to activate it.`);

@@ -1,4 +1,5 @@
 import { createEditor, createControlsPanel } from "./vendor/editor.js";
+import { engines, sketchEngine, threeSamples } from "./engines.mjs";
 
 const $ = id => document.getElementById(id);
 let active = null;
@@ -12,13 +13,16 @@ let timer;
 let previewTimer;
 let selecting = false;
 let previewUrl;
+let threePreviewUrl;
+let threePayload;
 let polling = false;
 let choosing = false;
 let creating = false;
 let changingFolder = false;
 let runtimeReady = false;
+let runtimeStarted = false;
 const token = location.pathname.split("/")[1];
-const draftKey = name => `p5-draft:${root}:${name}`;
+const draftKey = name => `sketch-canvas-draft:${root}:${name}`;
 const drafts = new Map();
 let lastBackground;
 const editor = createEditor($("editor"), () => {
@@ -68,19 +72,43 @@ function forget(name) {
   try { localStorage.removeItem(key); }
   catch { notice("Could not clear the local recovery draft."); }
 }
-function run() {
-  if (!active || !previewUrl || !runtimeReady) return;
+function replacePreview(src, engine, payload) {
+  // A new browsing context stops the previous sketch and rejects late preview messages.
+  const previous = $("preview");
+  const next = previous.cloneNode(false);
+  next.removeAttribute("src");
+  next.title = engine ? `Sandboxed ${engines[engine].label} sketch` : "Sandboxed sketch preview";
+  threePayload = engine === "three" ? payload : null;
   $("runtime-error").hidden = true;
+  if (src) {
+    next.src = src;
+    if (engine === "p5") next.onload = () => next.contentWindow.postMessage({ type: "p5-run", ...payload }, "*");
+  }
+  previous.replaceWith(next);
+}
+function run() {
+  if (!active || selecting) return;
+  const engine = sketchEngine(active.name);
+  $("preview-engine").textContent = `${engines[engine].label} · LIVE`;
+  if (engine === "p5" && !runtimeReady) {
+    replacePreview();
+    if (!runtimeStarted) initializeRuntime();
+    return;
+  }
   const colors = getComputedStyle(document.documentElement);
   const background = colors.getPropertyValue("--background-color-default").trim() || "#ffffff";
   lastBackground = background;
-  const content = editor.getValue();
-  $("preview").onload = () => $("preview").contentWindow.postMessage({ type: "p5-run", content, background }, "*");
-  $("preview").removeAttribute("srcdoc");
-  $("preview").src = previewUrl;
+  replacePreview(engine === "three" ? threePreviewUrl : previewUrl, engine, { content: editor.getValue(), background });
 }
 window.addEventListener("message", event => {
-  if (event.source !== $("preview").contentWindow || event.data?.type !== "p5-error") return;
+  if (event.origin !== "null" || event.source !== $("preview").contentWindow || !active) return;
+  const engine = sketchEngine(active.name);
+  if (engine === "three" && event.data?.type === "three-ready" && threePayload) {
+    event.source.postMessage({ type: "three-run", ...threePayload }, "*");
+    threePayload = null;
+    return;
+  }
+  if (event.data?.type !== `${engine}-error`) return;
   $("runtime-error").textContent = String(event.data.message).slice(0, 4000);
   $("runtime-error").hidden = false;
 });
@@ -99,6 +127,7 @@ async function select(name) {
   try { disk = await api(`sketch?name=${encodeURIComponent(name)}`); }
   finally { selecting = false; editor.setEnabled(Boolean(active)); refreshParameters(); }
   active = disk;
+  if (sketchEngine(name) === "three") showRuntimeSettings(false);
   setEditor(disk.content);
   dirty = false;
   conflict = false;
@@ -161,12 +190,13 @@ function showRuntimeSettings(open) {
 $("runtime-settings").onclick = () => showRuntimeSettings($("runtime-settings-panel").hidden);
 const downloadFailure = message => /^Could not (download|connect)/.test(message);
 function runtimeHelp(failed) {
-  const source = $("registry-url").value.trim() ? "the configured registry" : "your npm registry (the public npm registry unless npm is configured otherwise)";
+  const source = $("registry-url").value.trim() ? "the configured registry" : "your npm registry or the Microsoft npm proxy";
   $("runtime-help").textContent = failed
-    ? `We're having trouble downloading the p5.js runtime from ${source}. Your organization may require a proxy registry in place of the public npm registry. If so, add your proxy URL below and save.`
-    : "p5.js is downloaded once from your npm registry and cached for offline use. If your organization requires a proxy registry in place of the public npm registry, add your proxy URL below.";
+    ? `We're having trouble downloading the p5.js runtime from ${source}. If your organization requires a different proxy, enter its URL below and save.`
+    : "p5.js is downloaded once and cached for offline use. You can specify a different registry proxy below.";
 }
 async function loadRuntime(input) {
+  runtimeStarted = true;
   for (const control of $("registry-form").querySelectorAll("button, input")) control.disabled = true;
   $("runtime-settings-error").textContent = "";
   $("runtime-status").textContent = "Loading verified p5.js runtime...";
@@ -179,13 +209,13 @@ async function loadRuntime(input) {
     if (runtimeReady) {
       runtimeHelp(false);
       showRuntimeSettings(false);
-      run();
+      if (active && sketchEngine(active.name) === "p5") run();
     }
   } catch (error) {
     $("runtime-settings-error").textContent = error.message;
     runtimeHelp(downloadFailure(error.message));
     $("runtime-status").textContent = runtimeReady ? "The cached runtime remains available." : "p5.js could not be loaded. Editing and saving remain available.";
-    showRuntimeSettings(true);
+    if (!active || sketchEngine(active.name) === "p5") showRuntimeSettings(true);
   } finally {
     $("runtime-retry").textContent = runtimeReady ? "Check cached runtime" : "Retry download";
     for (const control of $("registry-form").querySelectorAll("button, input")) control.disabled = false;
@@ -197,6 +227,7 @@ $("registry-form").addEventListener("submit", event => {
   loadRuntime({ registry: $("registry-url").value.trim() });
 });
 async function initializeRuntime() {
+  runtimeStarted = true;
   try {
     const state = await api("runtime");
     $("registry-url").value = state.registry || "";
@@ -204,7 +235,7 @@ async function initializeRuntime() {
     await loadRuntime({});
   } catch (error) {
     $("runtime-settings-error").textContent = error.message;
-    showRuntimeSettings(true);
+    if (!active || sketchEngine(active.name) === "p5") showRuntimeSettings(true);
   }
 }
 const editorEvents = new EventSource("editor-events");
@@ -302,6 +333,16 @@ function closeNewSketch() {
   $("new-sketch-form").hidden = true;
   $("new-sketch").setAttribute("aria-expanded", "false");
 }
+function refreshStarter() {
+  const engine = $("sketch-engine").value;
+  $("sketch-starter-field").hidden = engine !== "three";
+  $("sketch-name").placeholder = `my-sketch${engines[engine].suffix}`;
+  $("sketch-name-help").textContent = `Use letters, numbers, spaces, hyphens or underscores. ${engines[engine].suffix} is added automatically.`;
+}
+$("sketch-starter").replaceChildren(...Object.entries(threeSamples).map(([id, title]) =>
+  new Option(id === "prism" ? title : `Living Signals: ${title}`, id)));
+$("sketch-engine").addEventListener("change", refreshStarter);
+const sketchOption = name => new Option(`${name} (${engines[sketchEngine(name)].label})`, name);
 $("new-sketch").onclick = () => {
   const opening = $("new-sketch-form").hidden;
   choosing = false;
@@ -335,7 +376,7 @@ async function createAndOpen(request, showError) {
       if (state.status !== "ready" || state.folder !== root) {
         throw new Error("The sketches folder changed. Reopen its folder to edit it.");
       }
-      $("sketches").replaceChildren(...state.sketches.map(name => new Option(name, name)));
+      $("sketches").replaceChildren(...state.sketches.map(sketchOption));
       $("sketches").value = active?.name ?? "";
       await select(created.name);
     } catch (error) {
@@ -362,8 +403,10 @@ async function createAndOpen(request, showError) {
 }
 $("new-sketch-form").addEventListener("submit", async event => {
   event.preventDefault();
+  const engine = $("sketch-engine").value;
   const created = await createAndOpen(
-    () => api("create-sketch", { name: $("sketch-name").value }),
+    () => api("create-sketch", { name: $("sketch-name").value, engine,
+      ...(engine === "three" && { sample: $("sketch-starter").value }) }),
     message => { $("create-error").textContent = message; });
   if (created) $("sketch-name").value = "";
 });
@@ -382,6 +425,7 @@ async function poll() {
     if (state.status === "missing_folder") { showSetup(state); return; }
     if (state.folder !== root) {
       if (dirty) remember();
+      if (active) replacePreview();
       root = state.folder;
       active = null;
       dirty = false;
@@ -391,19 +435,28 @@ async function poll() {
       $("sketches").replaceChildren();
     }
     previewUrl = state.previewUrl;
+    threePreviewUrl = state.threePreviewUrl;
     showSketches();
     $("repository").textContent = root;
     const names = state.sketches;
     const oldNames = [...$("sketches").options].map(option => option.value);
     if (JSON.stringify(names) !== JSON.stringify(oldNames)) {
-      $("sketches").replaceChildren(...names.map(name => new Option(name, name)));
+      $("sketches").replaceChildren(...names.map(sketchOption));
       if (active && names.includes(active.name)) $("sketches").value = active.name;
     }
     if (!names.length) {
       notice(state.pendingFolder
         ? "No sketches yet. Use New sketch to create your first file and its sketches folder."
         : "No sketches yet. Use New sketch to start one, or add a .js file to this sketches folder.");
-      if (!dirty) { active = null; if (editor.getValue()) setEditor(""); editor.setEnabled(false); $("preview").srcdoc = ""; refreshVariation(); status("No sketch"); }
+      if (!dirty) {
+        if (active) replacePreview();
+        active = null;
+        if (editor.getValue()) setEditor("");
+        editor.setEnabled(false);
+        $("preview-engine").textContent = "";
+        refreshVariation();
+        status("No sketch");
+      }
     } else if (!active) {
       notice("Edits autosave. Sketches run isolated; network and local assets are disabled.");
       await select(names[0]);
@@ -432,7 +485,7 @@ function setControls(enabled) {
 function refreshVariation() { $("new-variation").disabled = $("new-sketch").disabled || !active; }
 function setFormsEnabled(enabled) {
   for (const form of ["new-sketch-form", "setup"]) {
-    for (const control of $(form).querySelectorAll("button, input")) control.disabled = !enabled;
+    for (const control of $(form).querySelectorAll("button, input, select")) control.disabled = !enabled;
   }
 }
 function showSetup(state) {
@@ -449,14 +502,12 @@ function showSetup(state) {
   saveError = null;
   choosing = false;
   previewUrl = undefined;
+  threePreviewUrl = undefined;
   $("conflict").hidden = true;
   editor.setEnabled(false);
   setEditor("");
-  if (hadFolder) {
-    $("preview").onload = null;
-    $("preview").removeAttribute("src");
-    $("preview").srcdoc = "";
-  }
+  if (hadFolder) replacePreview();
+  $("preview-engine").textContent = "";
   document.querySelector("main").hidden = true;
   $("setup").hidden = false;
   $("change-folder").setAttribute("aria-expanded", "true");
@@ -527,7 +578,7 @@ $("setup").addEventListener("keydown", event => {
 // variables; only the sketch preview needs a rerun to pick up the new background.
 const themeObserver = new MutationObserver(() => {
   const background = getComputedStyle(document.documentElement).getPropertyValue("--background-color-default").trim() || "#ffffff";
-  if (background !== lastBackground && !dirty) run();
+  if (active && sketchEngine(active.name) === "p5" && background !== lastBackground && !dirty) run();
 });
 themeObserver.observe(document.documentElement, { attributes: true });
 themeObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
@@ -535,5 +586,4 @@ window.addEventListener("beforeunload", event => {
   if (dirty) { remember(); event.preventDefault(); event.returnValue = ""; }
 });
 poll();
-initializeRuntime();
 setInterval(poll, 1200);

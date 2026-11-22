@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>P5.js sketches</title>
+  <title>Sketch Canvas</title>
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
 </head>
@@ -11,7 +11,7 @@
   <header>
     <div class="header-title">
       <div class="title-row">
-        <h1>P5.js sketches</h1>
+        <h1>Sketch Canvas</h1>
         <button id="runtime-settings" class="icon-button" aria-label="Runtime settings" aria-expanded="false" aria-controls="runtime-settings-panel">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.25"/><circle cx="8" cy="8" r="1.5"/><path d="M8 1.5v2.25M8 12.25v2.25M1.5 8h2.25M12.25 8h2.25M3.4 3.4 5 5M11 11l1.6 1.6M3.4 12.6 5 11M11 5l1.6-1.6"/></svg>
         </button>
@@ -50,11 +50,11 @@
     <form id="registry-form">
       <label for="registry-url">npm registry or registry proxy</label>
       <div class="row">
-        <input id="registry-url" type="url" placeholder="https://registry.npmjs.org/" autocomplete="off" spellcheck="false">
+        <input id="registry-url" type="url" placeholder="https://packagefeedproxy.microsoft.io/npm/" autocomplete="off" spellcheck="false">
         <button type="submit">Save and retry</button>
         <button id="runtime-retry" type="button">Retry download</button>
       </div>
-      <small>Leave blank to use existing npm configuration (public npm if unset). Authentication stays in npm configuration. This setting affects only this extension.</small>
+      <small>Leave blank to use your npm configuration, with the Microsoft npm proxy in place of public npm. This setting affects only this extension.</small>
     </form>
     <p id="runtime-settings-error" role="alert"></p>
   </section>
@@ -64,6 +64,10 @@
       <input id="sketch-name" type="text" spellcheck="false" autocomplete="off" placeholder="my-sketch.js" maxlength="128" aria-describedby="sketch-name-help" required>
       <button type="submit" class="primary">Create sketch</button>
       <button id="cancel-new-sketch" type="button">Cancel</button>
+    </div>
+    <div class="row">
+      <label>Engine <select id="sketch-engine"><option value="p5">p5.js</option><option value="three">Three.js</option></select></label>
+      <label id="sketch-starter-field" hidden>Starter <select id="sketch-starter"></select></label>
     </div>
     <small id="sketch-name-help">Use letters, numbers, spaces, hyphens or underscores. The .js extension is added automatically.</small>
     <p id="create-error" role="alert"></p>
@@ -95,8 +99,8 @@
   </div>
   <main>
     <section id="preview-pane" aria-label="Live preview">
-      <div class="pane-heading"><strong>Preview</strong><span>LIVE</span></div>
-      <iframe id="preview" title="Sandboxed p5.js sketch" sandbox="allow-scripts"></iframe>
+      <div class="pane-heading"><strong>Preview</strong><span id="preview-engine"></span></div>
+      <iframe id="preview" title="Sandboxed sketch preview" sandbox="allow-scripts"></iframe>
       <pre id="runtime-error" role="alert" hidden></pre>
     </section>
     <section id="editor-pane" aria-label="Script editor">

@@ -7,9 +7,9 @@ const folderInput = description => ({ type: "string", minLength: 1, description 
 
 await joinSession({
   canvases: [createCanvas({
-    id: "p5-sketches",
-    displayName: "P5.js sketches",
-    description: "Run sketches from the current folder's sketches directory live beside an autosaving JavaScript editor.",
+    id: "sketch-canvas",
+    displayName: "Sketch Canvas",
+    description: "Run p5.js and Three.js sketches beside a live, autosaving JavaScript editor.",
     inputSchema: {
       type: "object",
       properties: {
@@ -44,9 +44,9 @@ await joinSession({
           entry = await startServer(location);
           servers.set(ctx.instanceId, entry);
         }
-        return { title: "P5.js sketches", url: entry.url };
+        return { title: "Sketch Canvas", url: entry.url };
       } catch (error) {
-        throw new CanvasError("p5_open_failed", error.message);
+        throw new CanvasError("sketch_open_failed", error.message);
       }
     },
     onClose: async ({ instanceId }) => {

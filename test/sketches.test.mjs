@@ -104,6 +104,21 @@ test("creates numbered variations beside the source without overwriting", async 
   assert.equal((await createVariation(folder, "many.js", "// next\n")).name, "many-v1001.js");
 });
 
+test("engine choices and Three.js samples never overwrite an unmarked sketch", async t => {
+  const folder = path.join(await fixture(t), "sketches");
+  await assert.rejects(createSketch(folder, "demo.three.js", "p5"), { status: 400 });
+  await assert.rejects(createSketch(folder, "demo", "unknown"), { status: 400 });
+  await assert.rejects(createSketch(folder, "demo", "three", "../outside"), { status: 400 });
+  const starter = await createSketch(folder, "demo.three.js", "three");
+  assert.equal(starter.name, "demo.three.js");
+  assert.match(starter.content, /import .* from "three";/);
+  const variation = await createVariation(folder, starter.name, starter.content);
+  assert.equal(variation.name, "demo-v2.three.js");
+  await assert.rejects(createSketch(folder, "demo", "three", "seed-protocol"), { status: 409 });
+  assert.equal(await readFile(path.join(folder, "demo.js"), "utf8"), "function draw() {}");
+  assert.deepEqual(await readSketch(folder, starter.name), starter);
+});
+
 test("session CWD is authoritative, independent of Git, process CWD and legacy saved choices", async t => {
   const root = await fixture(t);
   await mkdir(path.join(root, "artifacts"));

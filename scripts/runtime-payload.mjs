@@ -1,13 +1,18 @@
 import { copyFile, lstat, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { isUtf8 } from "node:buffer";
 import path from "node:path";
+import { threeSamples } from "../extension/engines.mjs";
 
 export const runtimeFiles = [
   "extension.mjs", "folders.mjs", "server.mjs", "sketches.mjs", "runner.mjs", "runtime.mjs",
+  "three-runner.mjs", "engines.mjs",
   "index.html", "app.js", "style.css", "vendor/editor.js", "vendor/editor-licenses.txt",
+  "vendor/three.module.min.js", "vendor/three.core.min.js", "vendor/OrbitControls.js", "vendor/three-LICENSE.txt",
+  ...Object.keys(threeSamples).map(id => `samples/${id}.js`),
   "LICENSE", "copilot-extension.json",
 ];
-const manifest = { name: "p5-canvas", version: 1, source: "copilot-p5-canvas" };
+const manifest = { name: "sketch-canvas", version: 1, source: "copilot-sketch-canvas" };
+export const runtimeDirectories = ["vendor", "samples"];
 
 export async function assertOwnedInstallation(target) {
   let info;
@@ -16,19 +21,20 @@ export async function assertOwnedInstallation(target) {
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("Extension destination must be a regular directory.");
   let existing;
   try { existing = JSON.parse(await readFile(path.join(target, "copilot-extension.json"), "utf8")); }
-  catch (error) { throw new Error("Refusing to overwrite an unmarked or invalid p5-canvas extension.", { cause: error }); }
+  catch (error) { throw new Error("Refusing to overwrite an unmarked or invalid Sketch Canvas extension.", { cause: error }); }
   if (existing?.name !== manifest.name || existing.version !== manifest.version || existing.source !== manifest.source) {
     throw new Error("Existing extension belongs to another installation.");
   }
 }
 
 export async function writeRuntimePayload(root, target) {
-  try {
-    if (!(await lstat(path.join(target, "vendor"))).isDirectory()) {
-      throw new Error("Runtime vendor destination must be a regular directory.");
-    }
-  } catch (error) { if (error.code !== "ENOENT") throw error; }
-  await mkdir(path.join(target, "vendor"), { recursive: true });
+  for (const dir of runtimeDirectories) {
+    const destination = path.join(target, dir);
+    try {
+      if (!(await lstat(destination)).isDirectory()) throw new Error(`Runtime ${dir} destination must be a regular directory.`);
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    await mkdir(destination, { recursive: true });
+  }
   for (const file of runtimeFiles) {
     const destination = path.join(target, file);
     try {
@@ -80,7 +86,7 @@ export async function shareRisks(target) {
 export async function assertCleanPayload(target, prefix = "") {
   for (const item of await readdir(path.join(target, prefix), { withFileTypes: true })) {
     const file = prefix + item.name;
-    if (item.isDirectory() && file === "vendor") await assertCleanPayload(target, "vendor/");
+    if (item.isDirectory() && runtimeDirectories.includes(file)) await assertCleanPayload(target, `${file}/`);
     else if (!item.isFile() || !runtimeFiles.includes(file)) {
       throw new Error(`Distribution contains an unexpected file; preserve it elsewhere before rebuilding: ${file}`);
     }

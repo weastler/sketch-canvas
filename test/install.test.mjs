@@ -12,12 +12,16 @@ test("runtime distribution is allowlisted, includes dependency notices and exclu
   const root = fileURLToPath(new URL("../", import.meta.url));
   const temp = await realpath(await mkdtemp(path.join(os.tmpdir(), "p5-payload-test-")));
   t.after(() => rm(temp, { recursive: true, force: true }));
-  const target = path.join(temp, "extensions/p5-canvas");
+  const target = path.join(temp, "extensions/sketch-canvas");
+  const existingP5 = path.join(temp, "extensions/p5-canvas");
+  await mkdir(existingP5, { recursive: true });
+  await writeFile(path.join(existingP5, "keep.txt"), "existing p5 data");
   const install = () => promisify(execFile)(process.execPath, [path.join(root, "scripts/install.mjs")], {
     env: { ...process.env, COPILOT_HOME: temp },
   });
   await assertOwnedInstallation(target);
   assert.match((await install()).stdout, /Installed personal extension/);
+  assert.equal(await readFile(path.join(existingP5, "keep.txt"), "utf8"), "existing p5 data");
   await assertOwnedInstallation(target);
   await assertCleanPayload(target);
   const files = async (dir, prefix = "") => {
@@ -29,7 +33,7 @@ test("runtime distribution is allowlisted, includes dependency notices and exclu
     return result;
   };
   assert.deepEqual((await files(target)).sort(), [...runtimeFiles].sort());
-  for (const file of ["LICENSE", "vendor/editor-licenses.txt"]) {
+  for (const file of ["LICENSE", "vendor/editor-licenses.txt", "vendor/three-LICENSE.txt"]) {
     assert.ok((await readFile(path.join(target, file), "utf8")).length > 100);
   }
   assert.ok(!runtimeFiles.includes("vendor/p5.min.js"), "p5 is acquired at runtime, not bundled");
@@ -45,6 +49,19 @@ test("runtime distribution is allowlisted, includes dependency notices and exclu
     const preview = await fetch(state.previewUrl);
     assert.equal(preview.status, 503, "opening a panel does not download a runtime or run npm");
     assert.match(await preview.text(), /Runtime settings/);
+    const three = await fetch(state.threePreviewUrl);
+    assert.notEqual(new URL(state.threePreviewUrl).origin, new URL(state.previewUrl).origin);
+    assert.notEqual(new URL(state.threePreviewUrl).origin, new URL(entry.url).origin);
+    assert.match(three.headers.get("content-security-policy"), /sandbox allow-scripts.*connect-src 'none'/);
+    assert.match(await three.text(), /type="importmap"/);
+    for (const name of ["three.module.min.js", "three.core.min.js", "OrbitControls.js"]) {
+      const module = await fetch(`${state.threePreviewUrl}vendor/${name}`, { headers: { Origin: "null" } });
+      assert.equal(module.status, 200);
+      assert.equal(module.headers.get("access-control-allow-origin"), "*");
+    }
+    for (const route of ["state", "sketch?name=private.js", "vendor/editor.js", "save"]) {
+      assert.equal((await fetch(state.threePreviewUrl + route)).status, 404);
+    }
   } finally { await entry.close(); }
   await mkdir(path.join(target, "artifacts"));
   const legacy = path.join(target, "artifacts/folders.json");
@@ -58,7 +75,7 @@ test("upgraded installs report leftover files the gist share flow would select, 
   const root = fileURLToPath(new URL("../", import.meta.url));
   const temp = await realpath(await mkdtemp(path.join(os.tmpdir(), "p5-share-test-")));
   t.after(() => rm(temp, { recursive: true, force: true }));
-  const target = path.join(temp, "extensions/p5-canvas");
+  const target = path.join(temp, "extensions/sketch-canvas");
   const install = () => promisify(execFile)(process.execPath, [path.join(root, "scripts/install.mjs")], {
     env: { ...process.env, COPILOT_HOME: temp },
   });
@@ -106,7 +123,7 @@ test("project-scoped share preparation round-trips without user data", async t =
   }
   const prepare = () => promisify(execFile)(process.execPath, [path.join(temp, "scripts/prepare-extension.mjs"), "--project"]);
   assert.match((await prepare()).stdout, /Prepared project-scoped extension/);
-  const target = path.join(temp, ".github/extensions/p5-canvas");
+  const target = path.join(temp, ".github/extensions/sketch-canvas");
   await assertCleanPayload(target);
   assert.deepEqual(await shareRisks(target), []);
 
@@ -153,6 +170,8 @@ test("project-scoped share preparation refuses symlinked parents", async t => {
   for (const file of ["prepare-extension.mjs", "runtime-payload.mjs"]) {
     await copyFile(path.join(root, "scripts", file), path.join(temp, "scripts", file));
   }
+  await mkdir(path.join(temp, "extension"));
+  await copyFile(path.join(root, "extension/engines.mjs"), path.join(temp, "extension/engines.mjs"));
   const outside = path.join(temp, "outside");
   await mkdir(outside);
   await symlink(outside, path.join(temp, ".github"));
@@ -170,7 +189,7 @@ test("development lockfile leaves registry selection to npm", async () => {
   const lock = JSON.parse(await readFile(new URL("../package-lock.json", import.meta.url), "utf8"));
   const registryPackages = Object.entries(lock.packages).filter(([, entry]) => entry.integrity);
   assert.ok(registryPackages.length > 0);
-  for (const [name, entry] of registryPackages) {
+  for (const [name, entry] of Object.entries(lock.packages)) {
     assert.equal(entry.resolved, undefined, `${name} must resolve through the configured registry`);
   }
 });
@@ -178,14 +197,15 @@ test("development lockfile leaves registry selection to npm", async () => {
 test("installer requires an ownership marker, not matching scaffold template text", async t => {
   const temp = await realpath(await mkdtemp(path.join(os.tmpdir(), "p5-ownership-test-")));
   t.after(() => rm(temp, { recursive: true, force: true }));
-  const target = path.join(temp, "p5-canvas");
+  const target = path.join(temp, "sketch-canvas");
   await mkdir(target);
   const source = "// Extension: p5-canvas\n// Hello from a local canvas server.\n// unrelated user extension\n";
   await writeFile(path.join(target, "extension.mjs"), source);
   await assert.rejects(assertOwnedInstallation(target), /Refusing to overwrite an unmarked/);
   assert.equal(await readFile(path.join(target, "extension.mjs"), "utf8"), source);
-  for (const marker of ["{", "null", '{"name":"p5-canvas","version":1,"source":"another-extension"}',
-    '{"name":"another-extension","version":1,"source":"copilot-p5-canvas"}']) {
+  for (const marker of ["{", "null", '{"name":"p5-canvas","version":1,"source":"copilot-p5-canvas"}',
+    '{"name":"sketch-canvas","version":1,"source":"another-extension"}',
+    '{"name":"another-extension","version":1,"source":"copilot-sketch-canvas"}']) {
     await writeFile(path.join(target, "copilot-extension.json"), marker);
     await assert.rejects(assertOwnedInstallation(target));
   }
