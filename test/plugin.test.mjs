@@ -41,17 +41,14 @@ async function listFiles(directory, prefix = "") {
   return result.sort();
 }
 
-test("local Sketch Canvas does not replace the released p5 marketplace plugin", async () => {
+test("marketplace keeps the released p5 entry and adds a separate Sketch Canvas channel", async () => {
   const marketplace = JSON.parse(await readFile(path.join(root, ".github/plugin/marketplace.json"), "utf8"));
   const manifest = JSON.parse(await readFile(path.join(root, "packaging/plugin.json"), "utf8"));
-  assert.ok(!marketplace.plugins.some(plugin => plugin.name === manifest.name));
-  const entry = marketplace.plugins.find(plugin => plugin.name === "p5-canvas");
-  assert.ok(entry);
-  assert.deepEqual(entry.source, {
-    source: "github",
-    repo: new URL(manifest.repository).pathname.slice(1),
-    ref: "dist",
-  });
+  assert.equal(marketplace.name, "p5-canvas");
+  assert.deepEqual(marketplace.plugins, [
+    { name: "p5-canvas", source: { source: "github", repo: "weastler/p5-canvas", ref: "dist" } },
+    { name: "sketch-canvas", source: { source: "github", repo: new URL(manifest.repository).pathname.slice(1), ref: "sketch-dist" } },
+  ]);
 });
 
 test("plugin package contains the complete direct-install payload and safe preview", async t => {
@@ -78,8 +75,11 @@ test("plugin package contains the complete direct-install payload and safe previ
   }
   assert.ok(!runtimeFiles.includes("vendor/p5.min.js"));
 
+  const previous = { ...manifest, version: "1.0.1", repository: "https://github.com/weastler/p5-canvas" };
+  await writeFile(path.join(target, "plugin.json"), JSON.stringify(previous));
   await writeFile(path.join(temp, "extension/app.js"), "\n// updated fixture\n", { flag: "a" });
   await prepare();
+  assert.deepEqual(JSON.parse(await readFile(path.join(target, "plugin.json"), "utf8")), manifest);
   assert.deepEqual(await readFile(path.join(target, runtimePath, "app.js")), await readFile(path.join(temp, "extension/app.js")));
 });
 
@@ -113,4 +113,69 @@ test("plugin preparation refuses unknown files, symlinks, and mismatched version
     assert.match(error.stderr, /version does not match package\.json/);
     return true;
   });
+});
+
+test("publishing updates only Sketch Canvas refs and never replaces a pinned package", async t => {
+  const { temp, target, prepare } = await fixture(t);
+  await prepare();
+  const payload = path.dirname(target);
+  const direct = path.join(payload, "sketch-canvas");
+  await mkdir(direct);
+  await writeRuntimePayload(temp, direct);
+
+  const remote = path.join(temp, "remote.git");
+  const git = async (...args) => (await exec("git", args, { cwd: temp })).stdout.trim();
+  await git("init", "--bare", remote);
+  await git("init", "-b", "main");
+  await git("config", "user.name", "Fixture");
+  await git("config", "user.email", "fixture@example.com");
+  await git("commit", "--allow-empty", "-m", "Legacy fixture");
+  const legacy = await git("rev-parse", "HEAD");
+  await git("tag", "dist-v1.0.1");
+  await git("push", remote, "HEAD:refs/heads/dist", "refs/tags/dist-v1.0.1");
+  await git("commit", "--allow-empty", "-m", "Sketch Canvas fixture");
+  const source = await git("rev-parse", "HEAD");
+  await git("push", remote, "HEAD:refs/heads/main");
+
+  const manifest = JSON.parse(await readFile(path.join(target, "plugin.json"), "utf8"));
+  const version = `v${manifest.version}`;
+  const release = `refs/tags/sketch-${version}`;
+  const moving = "refs/heads/sketch-dist";
+  const pinned = `refs/tags/sketch-dist-${version}`;
+  const ref = name => git("--git-dir", remote, "rev-parse", name);
+  const publish = (name, sha = source) => exec(process.execPath,
+    [path.join(root, "scripts/publish-dist.mjs"), remote, name, sha, payload], { cwd: temp });
+
+  await assert.rejects(publish("refs/heads/feature"), /Expected repository URL/);
+  await assert.rejects(publish("refs/tags/sketch-v0.0.1"), /version does not match/);
+  await assert.rejects(publish(release), /no longer points to the built commit/);
+  await git("tag", "-a", `sketch-${version}`, "-m", "Sketch Canvas fixture release");
+  await git("push", remote, release);
+  await publish("refs/heads/main");
+  const first = await ref(moving);
+  await publish("refs/heads/main");
+  assert.equal(await ref(moving), first);
+  await publish(release);
+  const snapshot = await ref(pinned);
+  assert.equal(await ref(moving), first);
+  assert.equal(await ref(`${pinned}^{tree}`), await ref(`${moving}^{tree}`));
+  assert.deepEqual((await git("--git-dir", remote, "ls-tree", "--name-only", pinned)).split("\n"),
+    ["LICENSE", "assets", "com.github.copilot", "plugin.json", "sketch-canvas"]);
+  for (const archive of [`sketch-canvas-${version}.zip`, `sketch-canvas-plugin-${version}.zip`]) {
+    assert.equal((await readFile(path.join(payload, archive))).subarray(0, 4).toString("hex"), "504b0304");
+  }
+  await publish(release);
+  assert.equal(await ref(pinned), snapshot);
+
+  for (const file of [path.join(direct, "app.js"), path.join(target, runtimePath, "app.js")]) {
+    await writeFile(file, "\n// next build\n", { flag: "a" });
+  }
+  await assert.rejects(publish(release), /Refusing to replace/);
+  await publish("refs/heads/main", legacy);
+  assert.equal(await ref(moving), first);
+  await publish("refs/heads/main");
+  assert.equal(await ref(`${moving}^`), first);
+  assert.equal(await ref(pinned), snapshot);
+  assert.equal(await ref("refs/heads/dist"), legacy);
+  assert.equal(await ref("refs/tags/dist-v1.0.1"), legacy);
 });

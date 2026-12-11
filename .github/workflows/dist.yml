@@ -1,8 +1,9 @@
-name: Build Sketch Canvas packages
+name: Build and publish Sketch Canvas
 
 on:
   push:
-    branches: [main]
+    branches: [main, weastler-sketch-canvas]
+    tags: ["sketch-v*"]
   workflow_dispatch:
 
 permissions:
@@ -45,17 +46,17 @@ jobs:
 
       - name: Verify lockfile registries
         run: |
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            for (const file of ["package-lock.json", "node_modules/.package-lock.json"]) {
-              const lock = JSON.parse(readFileSync(file));
-              for (const [name, { resolved }] of Object.entries(lock.packages)) {
-                if (resolved && !resolved.startsWith(process.env.NPM_REGISTRY)) {
-                  throw new Error(`${file}: ${name} did not resolve through the npm proxy`);
-                }
+          node --input-type=module <<'JS'
+          import { readFileSync } from "node:fs";
+          for (const file of ["package-lock.json", "node_modules/.package-lock.json"]) {
+            const lock = JSON.parse(readFileSync(file));
+            for (const [name, { resolved }] of Object.entries(lock.packages)) {
+              if (resolved && !resolved.startsWith(process.env.NPM_REGISTRY)) {
+                throw new Error(`${file}: ${name} did not resolve through the npm proxy`);
               }
             }
-          '
+          }
+          JS
 
       # Ubuntu's AppArmor policy blocks Chrome's sandbox; allow it rather than disabling the sandbox.
       - name: Allow the browser sandbox
@@ -96,3 +97,56 @@ jobs:
 
       - name: Test Windows runtime and npm launch
         run: node --test test/runtime.test.mjs
+
+  publish:
+    needs: [build, windows-runtime]
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sketch-v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Verify the release source is on main
+        if: startsWith(github.ref, 'refs/tags/sketch-v')
+        run: |
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::Release tags must point to a commit on main." >&2
+            exit 1
+          fi
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sketch-canvas
+          path: payload/sketch-canvas
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sketch-canvas-plugin
+          path: payload/plugin
+
+      - name: Publish only to Sketch Canvas distribution refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git --hostname "${GITHUB_SERVER_URL#https://}"
+          node scripts/publish-dist.mjs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_REF" "$(git rev-parse HEAD)" payload
+
+      - name: Create the tagged GitHub release
+        if: startsWith(github.ref, 'refs/tags/sketch-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#sketch-}"
+          gh release create "$GITHUB_REF_NAME" \
+            "payload/sketch-canvas-$version.zip" "payload/sketch-canvas-plugin-$version.zip" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Sketch Canvas $version" --generate-notes \
+            --notes "Direct extension: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/sketch-dist-$version/sketch-canvas
+          Plugin package: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/sketch-dist-$version"

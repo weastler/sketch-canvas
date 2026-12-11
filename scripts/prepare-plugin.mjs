@@ -15,10 +15,11 @@ const files = new Set(["plugin.json", "LICENSE", "assets/preview.png",
 const sourceManifest = path.join(root, "packaging", "plugin.json");
 const manifest = JSON.parse(await readFile(sourceManifest, "utf8"));
 const packageInfo = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+const previousRepository = "https://github.com/weastler/p5-canvas";
 
 if (manifest.$schema !== "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
     || manifest.name !== "sketch-canvas" || manifest.version !== packageInfo.version
-    || manifest.repository !== "https://github.com/weastler/p5-canvas"
+    || manifest.repository !== "https://github.com/weastler/sketch-canvas" || manifest.homepage !== manifest.repository
     || manifest.extensions?.["com.github.copilot"]?.logo !== "assets/preview.png") {
   throw new Error("Plugin metadata is invalid or its version does not match package.json.");
 }
@@ -54,7 +55,8 @@ if (exists) {
   let existing;
   try { existing = JSON.parse(await readFile(path.join(target, "plugin.json"), "utf8")); }
   catch (error) { throw new Error("Refusing to overwrite an unmarked or invalid plugin distribution.", { cause: error }); }
-  if (existing?.$schema !== manifest.$schema || existing.name !== manifest.name || existing.repository !== manifest.repository) {
+  if (existing?.$schema !== manifest.$schema || existing.name !== manifest.name
+      || ![manifest.repository, previousRepository].includes(existing.repository)) {
     throw new Error("Existing plugin distribution belongs to another installation.");
   }
   await assertCleanPlugin(target);
