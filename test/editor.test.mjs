@@ -80,9 +80,13 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
       error.message += `\n${browserOutput}`;
       throw error;
     }
-    const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(10000) })).json();
     socket = new WebSocket(targets.find(target => target.type === "page").webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Timed out connecting to browser DevTools")), 10000);
+      socket.onopen = () => { clearTimeout(timer); resolve(); };
+      socket.onerror = () => { clearTimeout(timer); reject(new Error("Could not connect to browser DevTools")); };
+    });
     let nextId = 0;
     const pending = new Map();
     socket.onmessage = event => {
@@ -91,8 +95,22 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
       if (callback) { pending.delete(message.id); callback(message); }
     };
     const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+      if (socket.readyState !== WebSocket.OPEN) {
+        reject(new Error(`Browser DevTools disconnected during ${method}`));
+        return;
+      }
       const id = ++nextId;
-      pending.set(id, response => response.error ? reject(new Error(response.error.message)) : resolve(response.result));
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        const error = new Error(`Browser DevTools did not respond to ${method}`);
+        error.code = "CDP_TIMEOUT";
+        reject(error);
+      }, 10000);
+      pending.set(id, response => {
+        clearTimeout(timer);
+        if (response.error) reject(new Error(response.error.message));
+        else resolve(response.result);
+      });
       socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
     });
     const evaluate = async expression => {
@@ -130,7 +148,7 @@ test("CodeMirror preserves caret alignment, saves, preview, conflicts, and draft
         await send("Target.detachFromTarget", { sessionId });
         return result.result.value;
       } catch (error) {
-        if (/context|frame|target|session/i.test(error.message)) return;
+        if (error.code !== "CDP_TIMEOUT" && /context|frame|target|session/i.test(error.message)) return;
         throw error;
       }
     };
